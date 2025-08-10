@@ -1,0 +1,374 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>SF Padel Métricas</title>
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="SF Padel Métricas">
+  <link rel="apple-touch-icon" href="apple-touch-icon.png">
+  <link rel="manifest" href="manifest.webmanifest">
+  <meta name="theme-color" content="#1456A0">
+  <script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="bg-white text-gray-900">
+  <div id="boot" class="fixed inset-0 flex items-center justify-center bg-white z-50">
+    <div class="border-2 border-dashed border-blue-500 rounded-xl px-4 py-3 text-sm">
+      Cargando SF Padel Métricas…
+    </div>
+  </div>
+  <div id="root" class="min-h-screen"></div>
+
+  <script crossorigin src="https://cdn.jsdelivr.net/npm/react@18/umd/react.production.min.js"></script>
+  <script crossorigin src="https://cdn.jsdelivr.net/npm/react-dom@18/umd/react-dom.production.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@babel/standalone/babel.min.js"></script>
+
+  <script type="text/babel">
+    const { useMemo, useState } = React;
+
+    const defaultMatches = [
+      { round: 1, court: 1, a: ["Marco", "Victor"], b: ["Tony", "Manrique M"], scoreA: 13, scoreB: 11 },
+      { round: 1, court: 2, a: ["Daniel", "José V"], b: ["Johnny", "Sidney"], scoreA: 12, scoreB: 12 },
+      { round: 1, court: 3, a: ["Alvaro", "Eduardo"], b: ["Manrique L", "Macho"], scoreA: 14, scoreB: 10 },
+    ];
+
+    function computeRankings(matches) {
+      const stats = new Map();
+      const ensure = (name) => {
+        if (!stats.has(name)) stats.set(name, { player: name, W: 0, L: 0, T: 0, diff: 0, pts: 0 });
+        return stats.get(name);
+      };
+      for (const m of matches) {
+        const outcomeA = m.scoreA === m.scoreB ? "T" : (m.scoreA > m.scoreB ? "W" : "L");
+        const outcomeB = m.scoreA === m.scoreB ? "T" : (m.scoreB > m.scoreA ? "W" : "L");
+        for (const p of m.a) { const s = ensure(p); s.pts += m.scoreA; s.diff += (m.scoreA - m.scoreB); s[outcomeA]++; }
+        for (const p of m.b) { const s = ensure(p); s.pts += m.scoreB; s.diff += (m.scoreB - m.scoreA); s[outcomeB]++; }
+      }
+      const arr = Array.from(stats.values());
+      arr.sort((x, y) => y.pts - x.pts || y.diff - x.diff || y.W - x.W || x.player.localeCompare(y.player, "es"));
+      return arr.map((s, i) => ({ rank: i + 1, ...s }));
+    }
+
+    function parseCsv(text) {
+      const lines = text.trim().split(/\\r?\\n/);
+      if (!lines.length) return [];
+      const headers = lines[0].split(",").map(h => h.trim().toLowerCase());
+      const idx = (name) => headers.indexOf(name);
+      const needed = ["round","court","a1","a2","b1","b2","scorea","scoreb"];
+      for (const h of needed) if (idx(h) === -1) throw new Error("CSV missing column: " + h);
+      const out = [];
+      for (let i = 1; i < lines.length; i++) {
+        if (!lines[i].trim()) continue;
+        const cols = lines[i].split(",").map(c => c.trim());
+        const m = {
+          round: Number(cols[idx("round")]),
+          court: Number(cols[idx("court")]),
+          a: [cols[idx("a1")], cols[idx("a2")]],
+          b: [cols[idx("b1")], cols[idx("b2")]],
+          scoreA: Number(cols[idx("scorea")]),
+          scoreB: Number(cols[idx("scoreb")])};
+        if ([m.round,m.court,m.scoreA,m.scoreB].some(n => Number.isNaN(n))) throw new Error(`Invalid number on line ${i+1}`);
+        out.push(m);
+      }
+      return out;
+    }
+
+    async function importFromAmericano(url) {
+      if (!/^https?:\\/\\//i.test(url)) throw new Error("La URL debe empezar con http(s)://");
+      const safe = url.replace(/^https?:\\/\\//i, "");
+      const viaProxy = `https://r.jina.ai/http://${safe}`;
+      const res = await fetch(viaProxy);
+      if (!res.ok) throw new Error("Error de red: " + res.status);
+      const html = await res.text();
+      const doc = new DOMParser().parseFromString(html, "text/html");
+      const nodes = Array.from(doc.querySelectorAll("*"));
+      const matches = [];
+      let round = 0; let court = 0;
+      const names = (s) => s.split(/[,&]/).map(x => x.trim()).filter(Boolean);
+      for (const el of nodes) {
+        const t = (el.textContent || "").trim();
+        if (/^(round|ronda)\\s*\\d+/i.test(t)) { const m = t.match(/(\\d+)/); if (m) round = Number(m[1]); court = 0; }
+        if (/^(court|cancha)\\s*\\d+/i.test(t)) { const m = t.match(/(\\d+)/); if (m) court = Number(m[1]); }
+        const score = t.match(/(\\d+)\\s*[–-]\\s*(\\d+)/);
+        if (score) {
+          const prev = (el.previousElementSibling?.textContent || "").trim();
+          const next = (el.nextElementSibling?.textContent || "").trim();
+          const a = names(prev), b = names(next);
+          if (a.length !== 2 || b.length !== 2) continue;
+          matches.push({ round: round || 0, court: court || 0, a, b, scoreA: Number(score[1]), scoreB: Number(score[2]) });
+        }
+      }
+      if (!matches.length) throw new Error("No se pudo auto-parsear. Exporta/Pega CSV.");
+      return matches;
+    }
+
+    function StatCard({ label, value, sub }) {
+      return (
+        <div className="rounded-2xl border p-4 shadow-sm">
+          <div className="text-sm text-gray-500">{label}</div>
+          <div className="text-3xl font-semibold">{value}</div>
+          {sub ? <div className="text-xs text-gray-500 mt-1">{sub}</div> : null}
+        </div>
+      );
+    }
+
+    function useWithAgainst(matches, playerA, playerB) {
+      return React.useMemo(() => {
+        if (!playerA || !playerB) return null;
+        const withGames = [];
+        const againstGames = [];
+        for (const m of matches) {
+          const aHasA = m.a.includes(playerA);
+          const bHasA = m.b.includes(playerA);
+          const aHasB = m.a.includes(playerB);
+          const bHasB = m.b.includes(playerB);
+          if ((aHasA && aHasB) || (bHasA && bHasB)) {
+            const score = aHasA && aHasB ? m.scoreA : m.scoreB;
+            withGames.push({ round: m.round, score });
+          }
+          if ((aHasA && bHasB) || (bHasA && aHasB)) {
+            const score = aHasA && bHasB ? m.scoreA : m.scoreB;
+            againstGames.push({ round: m.round, score });
+          }
+        }
+        const avg = (arr) => (arr.length ? (arr.reduce((s, g) => s + g.score, 0) / arr.length) : 0);
+        return { withGames, againstGames, avgWith: avg(withGames), avgAgainst: avg(againstGames) };
+      }, [matches, playerA, playerB]);
+    }
+
+    function App() {
+      const [dataSets, setDataSets] = useState([{ name: "Demo", matches: defaultMatches }]);
+      const [viewMode, setViewMode] = useState("selected");
+      const [selectedIndex, setSelectedIndex] = useState(0);
+      const [playerA, setPlayerA] = useState("");
+      const [playerB, setPlayerB] = useState("");
+
+      const selectedMatches = dataSets[selectedIndex]?.matches || [];
+      const cumulativeMatches = useMemo(() => dataSets.flatMap(d => d.matches), [dataSets]);
+      const activeMatches = viewMode === "cumulative" ? cumulativeMatches : selectedMatches;
+
+      const players = useMemo(() => Array.from(new Set(activeMatches.flatMap(m => [...m.a, ...m.b]))).sort((a,b)=>a.localeCompare(b,"es")), [activeMatches]);
+      const rankings = useMemo(() => computeRankings(activeMatches), [activeMatches]);
+      const stats = useWithAgainst(activeMatches, playerA, playerB);
+
+      const [csvText, setCsvText] = useState("");
+      const [newName, setNewName] = useState("");
+      const [linkUrl, setLinkUrl] = useState("");
+      const [busy, setBusy] = useState(false);
+      const [error, setError] = useState("");
+
+      function handleCsvFile(e) {
+        const file = e.target.files?.[0];
+        if (!file) return;
+        const reader = new FileReader();
+        reader.onload = () => setCsvText(String(reader.result || ""));
+        reader.readAsText(file);
+      }
+
+      function addDataSet(name, matches) {
+        const dsName = name || `Evento ${dataSets.length + 1}`;
+        setDataSets(prev => [...prev, { name: dsName, matches }]);
+        setSelectedIndex(dataSets.length);
+        setViewMode("selected");
+      }
+
+      async function onAddFromCsv() {
+        try {
+          setBusy(true); setError("");
+          const matches = parseCsv(csvText);
+          addDataSet(newName.trim(), matches);
+          setCsvText(""); setNewName("");
+        } catch (err) {
+          setError(err.message || String(err));
+        } finally { setBusy(false); }
+      }
+
+      async function onAddFromLink() {
+        try {
+          setBusy(true); setError("");
+          const matches = await importFromAmericano(linkUrl);
+          addDataSet(newName.trim() || linkUrl, matches);
+          setLinkUrl(""); setNewName("");
+        } catch (err) {
+          setError((err && err.message) ? err.message + " — Si está bloqueado, use CSV." : "No se pudo importar el enlace");
+        } finally { setBusy(false); }
+      }
+
+      function clearAll() {
+        if (!confirm("¿Eliminar todos los datasets?")) return;
+        setDataSets([{ name: "Demo", matches: defaultMatches }]);
+        setSelectedIndex(0);
+        setViewMode("selected");
+        setPlayerA(""); setPlayerB(""); setError(""); setCsvText(""); setLinkUrl(""); setNewName("");
+      }
+
+      return (
+        <div className="p-6 space-y-8 max-w-7xl mx-auto">
+          <header className="flex items-center justify-between pt-safe">
+            <h1 className="text-2xl md:text-3xl font-bold">SF Padel Métricas</h1>
+            <div className="text-sm text-gray-500">NO SW build • CSV / Americano link • Específico o Acumulado</div>
+          </header>
+
+          <section className="grid gap-4 md:grid-cols-3">
+            <div className="rounded-2xl border p-4 space-y-3">
+              <div className="font-semibold">Agregar por CSV</div>
+              <input type="file" accept=".csv" onChange={handleCsvFile} className="block w-full" />
+              <textarea className="w-full rounded-xl border p-2 h-28" placeholder={"Pegue CSV aquí\nround,court,a1,a2,b1,b2,scorea,scoreb"} value={csvText} onChange={(e)=>setCsvText(e.target.value)} />
+              <input className="w-full rounded-xl border p-2" placeholder="Nombre del evento (opcional)" value={newName} onChange={(e)=>setNewName(e.target.value)} />
+              <button disabled={!csvText || busy} onClick={onAddFromCsv} className="rounded-xl border px-4 py-2 shadow-sm disabled:opacity-50">{busy?"Procesando…":"Agregar CSV"}</button>
+            </div>
+            <div className="rounded-2xl border p-4 space-y-3">
+              <div className="font-semibold">Pegar enlace Americano</div>
+              <input className="w-full rounded-xl border p-2" placeholder="https://americano-padel.com/r/…" value={linkUrl} onChange={(e)=>setLinkUrl(e.target.value)} />
+              <input className="w-full rounded-xl border p-2" placeholder="Nombre del evento (opcional)" value={newName} onChange={(e)=>setNewName(e.target.value)} />
+              <button disabled={!linkUrl || busy} onClick={onAddFromLink} className="rounded-xl border px-4 py-2 shadow-sm disabled:opacity-50">{busy?"Importando…":"Agregar desde enlace"}</button>
+              <div className="text-xs text-gray-500">Usa un proxy de solo lectura para evitar CORS. Si falla, use CSV.</div>
+            </div>
+            <div className="rounded-2xl border p-4 space-y-3">
+              <div className="font-semibold">Datasets & Vista</div>
+              <label className="block text-sm">Dataset seleccionado</label>
+              <select className="w-full rounded-xl border p-2" value={selectedIndex} onChange={(e)=>setSelectedIndex(Number(e.target.value))}>
+                {dataSets.map((d, i) => <option key={i} value={i}>{i+1}. {d.name}</option>)}
+              </select>
+              <div className="flex gap-3 items-center">
+                <label className="flex items-center gap-2 text-sm">
+                  <input type="radio" name="view" value="selected" checked={viewMode==="selected"} onChange={()=>setViewMode("selected")} /> Específico
+                </label>
+                <label className="flex items-center gap-2 text-sm">
+                  <input type="radio" name="view" value="cumulative" checked={viewMode==="cumulative"} onChange={()=>setViewMode("cumulative")} /> Acumulado
+                </label>
+              </div>
+              <button onClick={clearAll} className="rounded-xl border px-4 py-2 shadow-sm">Limpiar todo</button>
+              {error && <div className="text-xs text-red-600">{error}</div>}
+            </div>
+          </section>
+
+          <section className="grid gap-4 md:grid-cols-3 items-end">
+            <div>
+              <label className="block text-sm font-medium mb-1">Jugador A</label>
+              <select className="w-full rounded-xl border p-2" value={playerA} onChange={(e)=>setPlayerA(e.target.value)}>
+                <option value="">— Seleccionar —</option>
+                {players.map((p) => (<option key={p} value={p}>{p}</option>))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-sm font-medium mb-1">Comparar con / contra</label>
+              <select className="w-full rounded-xl border p-2" value={playerB} onChange={(e)=>setPlayerB(e.target.value)}>
+                <option value="">— Seleccionar —</option>
+                {players.filter(p=>p!==playerA).map((p) => (<option key={p} value={p}>{p}</option>))}
+              </select>
+            </div>
+            <div className="flex gap-3">
+              <button className="rounded-xl border px-4 py-2 shadow-sm" onClick={()=>{setPlayerA(""); setPlayerB("");}}>Reiniciar</button>
+            </div>
+          </section>
+
+          {playerA && playerB && stats ? (
+            <section>
+              <div className="grid gap-4 md:grid-cols-4">
+                <StatCard label="Partidos juntos" value={stats.withGames.length} />
+                <StatCard label="Promedio juntos" value={stats.avgWith.toFixed(2)} sub="Promedio de puntos de su pareja" />
+                <StatCard label="Partidos en contra" value={stats.againstGames.length} />
+                <StatCard label="Promedio vs" value={stats.avgAgainst.toFixed(2)} sub="Promedio puntos del Equipo A vs B" />
+              </div>
+              <div className="grid md:grid-cols-2 gap-6 mt-4">
+                <div className="rounded-2xl border p-4">
+                  <div className="font-semibold mb-2">Juntos</div>
+                  <ul className="text-sm space-y-1">
+                    {stats.withGames.length ? stats.withGames.map((g, idx) => (
+                      <li key={idx} className="flex justify-between"><span>Ronda {g.round}</span><span className="font-medium">{g.score} pts</span></li>
+                    )) : <li className="text-gray-500">No jugaron juntos</li>}
+                  </ul>
+                </div>
+                <div className="rounded-2xl border p-4">
+                  <div className="font-semibold mb-2">En contra</div>
+                  <ul className="text-sm space-y-1">
+                    {stats.againstGames.length ? stats.againstGames.map((g, idx) => (
+                      <li key={idx} className="flex justify-between"><span>Ronda {g.round}</span><span className="font-medium">{g.score} pts</span></li>
+                    )) : <li className="text-gray-500">No jugaron en contra</li>}
+                  </ul>
+                </div>
+              </div>
+            </section>
+          ) : (
+            <div className="text-gray-500 text-sm">Selecciona dos jugadores para ver promedios.</div>
+          )}
+
+          <section>
+            <div className="flex items-center justify-between mb-2">
+              <h2 className="text-xl font-semibold">Ranking ({viewMode === "cumulative" ? "Acumulado" : dataSets[selectedIndex]?.name})</h2>
+              <div className="text-xs text-gray-500">Orden: Puntos ▶ Diff ▶ Victorias</div>
+            </div>
+            <div className="overflow-x-auto rounded-2xl border">
+              <table className="w-full text-sm">
+                <thead>
+                  <tr className="bg-gray-50 text-left">
+                    <th className="p-2">Pos</th>
+                    <th className="p-2">Jugador</th>
+                    <th className="p-2">W</th>
+                    <th className="p-2">L</th>
+                    <th className="p-2">T</th>
+                    <th className="p-2">Diff</th>
+                    <th className="p-2">Pts</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {rankings.map((r) => (
+                    <tr key={r.player} className="odd:bg-white even:bg-gray-50">
+                      <td className="p-2">{r.rank}</td>
+                      <td className="p-2 font-medium">{r.player}</td>
+                      <td className="p-2">{r.W}</td>
+                      <td className="p-2">{r.L}</td>
+                      <td className="p-2">{r.T}</td>
+                      <td className="p-2">{r.diff}</td>
+                      <td className="p-2">{r.pts}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </section>
+
+          <section>
+            <h2 className="text-xl font-semibold mb-3">Resultados ({viewMode})</h2>
+            <div className="overflow-x-auto rounded-2xl border">
+              <table className="w-full text-sm">
+                <thead>
+                  <tr className="bg-gray-50 text-left">
+                    <th className="p-2">Ronda</th>
+                    <th className="p-2">Cancha</th>
+                    <th className="p-2">Pareja A</th>
+                    <th className="p-2">Pareja B</th>
+                    <th className="p-2">Marcador</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {activeMatches.map((m, i) => (
+                    <tr key={i} className="odd:bg-white even:bg-gray-50">
+                      <td className="p-2">{m.round}</td>
+                      <td className="p-2">{m.court}</td>
+                      <td className="p-2">{m.a.join(" & ")}</td>
+                      <td className="p-2">{m.b.join(" & ")}</td>
+                      <td className="p-2">{m.scoreA} – {m.scoreB}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </section>
+
+          <footer className="text-xs text-gray-500 pt-2">CSV esperado: <code>round,court,a1,a2,b1,b2,scorea,scoreb</code>. Si el enlace no carga por CORS, use CSV.</footer>
+        </div>
+      );
+    }
+
+    const root = ReactDOM.createRoot(document.getElementById("root"));
+    root.render(<App />);
+
+    window.addEventListener("load", () => {
+      const b = document.getElementById("boot"); if (b) b.remove();
+    });
+  </script>
+</body>
+</html>
